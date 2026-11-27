@@ -96,6 +96,43 @@ class ResumableTestJob(Job):
         yield Task("run", resumable=self.resumable)
 
 
+class JobInfoKeptLinesTest(unittest.TestCase):
+    def test_owner_and_used_by_kept_on_rewrite(self):
+        from sisyphus.job import job_info_add_owner
+
+        with tempfile.TemporaryDirectory() as tmp_dir, execute_in_dir(tmp_dir), mock.patch.object(
+            gs, "BASE_DIR", tmp_dir
+        ), mock.patch.object(gs, "JOB_INFO_OWNER", lambda job: "creator"), mock.patch.object(
+            gs, "JOB_INFO_USED_BY_BASE_DIR", True
+        ):
+            job = ResumableTestJob(resumable=True)
+            job._sis_setup_directory()
+            info = job._sis_path(gs.JOB_INFO)
+            job_info_add_owner(info, "claimed")
+            job_info_add_owner(info, "claimed")
+            with mock.patch.object(gs, "JOB_INFO_OWNER", lambda job: "someone else"):
+                job._sis_setup_directory(force=True)
+            with open(info) as f:
+                lines = f.read().splitlines()
+            self.assertEqual(
+                [line for line in lines if line.startswith("OWNER: ")], ["OWNER: creator", "OWNER: claimed"]
+            )
+            self.assertEqual(
+                [line for line in lines if line.startswith("USED_BY_BASE_DIR: ")], ["USED_BY_BASE_DIR: " + tmp_dir]
+            )
+
+    def test_default_owner(self):
+        with tempfile.TemporaryDirectory() as tmp_dir, execute_in_dir(tmp_dir), mock.patch.object(
+            gs, "BASE_DIR", tmp_dir
+        ), mock.patch.object(gs, "JOB_INFO_OWNER", True):
+            job = ResumableTestJob(resumable=False)
+            job._sis_setup_directory()
+            with open(job._sis_path(gs.JOB_INFO)) as f:
+                owner = [line for line in f.read().splitlines() if line.startswith("OWNER: ")]
+            self.assertEqual(len(owner), 1)
+            self.assertIn("uid=%i " % os.getuid(), owner[0])
+
+
 class TaskResumableTest(unittest.TestCase):
     def test_default_not_resumable(self):
         self.assertFalse(Task("run").resumeable())

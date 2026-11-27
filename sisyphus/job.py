@@ -9,6 +9,7 @@ Module to contain all job related code
 from __future__ import annotations
 import copy
 import functools
+import getpass
 import gzip
 import inspect
 import logging
@@ -16,6 +17,7 @@ import multiprocessing
 import os
 import pickle
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -38,6 +40,9 @@ sis_global_lock = multiprocessing.Lock()
 SET_DEFAULT_WARNING_COUNT = 0  # Used to avoid spam in log
 
 _JOB_INFO_USED_BY_BASE_DIR_PREFIX = "USED_BY_BASE_DIR: "
+_JOB_INFO_OWNER_PREFIX = "OWNER: "
+# info lines about the job directory rather than the job: kept when the info file is rewritten
+_JOB_INFO_KEPT_PREFIXES = (_JOB_INFO_USED_BY_BASE_DIR_PREFIX, _JOB_INFO_OWNER_PREFIX)
 
 
 def get_args(f, args, kwargs):
@@ -314,11 +319,11 @@ class Job(metaclass=JobSingleton):
         with gzip.open(self._sis_path(gs.JOB_SAVE), "w") as f:
             pickle.dump(self, f)
 
-        used_by_base_dirs = []
-        if gs.JOB_INFO_USED_BY_BASE_DIR:
-            used_by_base_dirs = _job_info_read_used_by_base_dirs(self._sis_path(gs.JOB_INFO))
-            if gs.BASE_DIR not in used_by_base_dirs:
-                used_by_base_dirs.append(gs.BASE_DIR)
+        kept = _job_info_read_kept_lines(self._sis_path(gs.JOB_INFO))
+        if gs.JOB_INFO_USED_BY_BASE_DIR and _JOB_INFO_USED_BY_BASE_DIR_PREFIX + gs.BASE_DIR not in kept:
+            kept.append(_JOB_INFO_USED_BY_BASE_DIR_PREFIX + gs.BASE_DIR)
+        if gs.JOB_INFO_OWNER and not any(line.startswith(_JOB_INFO_OWNER_PREFIX) for line in kept):
+            kept.append(_JOB_INFO_OWNER_PREFIX + _job_info_owner(self))
 
         with open(self._sis_path(gs.JOB_INFO), "w", encoding="utf-8") as f:
             for tag in sorted(self.tags):
@@ -339,8 +344,8 @@ class Job(metaclass=JobSingleton):
                     continue
                 f.write("STACKTRACE:\n")
                 f.writelines(traceback.format_list(stacktrace))
-            for base_dir in used_by_base_dirs:
-                f.write(_JOB_INFO_USED_BY_BASE_DIR_PREFIX + "%s\n" % base_dir)
+            for line in kept:
+                f.write(line + "\n")
         self._sis_setup_since_restart = True
 
     def __getstate__(self):
@@ -1294,42 +1299,66 @@ class _SuppressedStacktraces:
         self.count = 1
 
 
-def _job_info_read_used_by_base_dirs(info_path: str) -> List[str]:
-    """Return setup base dirs recorded in a job info file, empty if none or not readable"""
-    base_dirs = []
+def _job_info_read_kept_lines(info_path: str) -> List[str]:
+    """Return the lines of a job info file to keep on a rewrite (_JOB_INFO_KEPT_PREFIXES), empty if not readable"""
+    lines = []
     try:
         with open(info_path, encoding="utf-8") as f:
             for line in f:
-                if line.startswith(_JOB_INFO_USED_BY_BASE_DIR_PREFIX):
-                    base_dir = line[len(_JOB_INFO_USED_BY_BASE_DIR_PREFIX) :].strip()
-                    if base_dir not in base_dirs:
-                        base_dirs.append(base_dir)
+                line = line.rstrip("\n")
+                if line.startswith(_JOB_INFO_KEPT_PREFIXES) and line not in lines:
+                    lines.append(line)
     except OSError:
         pass
-    return base_dirs
+    return lines
+
+
+def _job_info_owner(job: Job) -> str:
+    """The OWNER entry for a job set up now, see gs.JOB_INFO_OWNER"""
+    if callable(gs.JOB_INFO_OWNER):
+        return gs.JOB_INFO_OWNER(job)
+    try:
+        user = getpass.getuser()
+    except (KeyError, OSError):
+        user = "?"
+    return "user=%s uid=%i host=%s" % (user, os.getuid(), socket.gethostname())
+
+
+def job_info_add_owner(info_path: str, owner: str) -> bool:
+    """Add an OWNER entry to the job info file at info_path, unless already there; kept across rewrites.
+    Returns whether the entry is in the file."""
+    return _job_info_add_line(info_path, _JOB_INFO_OWNER_PREFIX + owner)
 
 
 @functools.lru_cache(maxsize=None)
 def _job_info_add_used_by_base_dir(job: Job) -> None:
     """Add a USED_BY_BASE_DIR entry for this setup to a job's info file, unless already there."""
-    info_path = os.path.abspath(job._sis_path(gs.JOB_INFO))
-    line = _JOB_INFO_USED_BY_BASE_DIR_PREFIX + gs.BASE_DIR + "\n"
+    _job_info_add_line(os.path.abspath(job._sis_path(gs.JOB_INFO)), _JOB_INFO_USED_BY_BASE_DIR_PREFIX + gs.BASE_DIR)
+
+
+def _job_info_add_line(info_path: str, line: str) -> bool:
+    """Append a line to a job info file atomically, unless already there. Returns whether the line is in the file."""
+    assert line.startswith(_JOB_INFO_KEPT_PREFIXES) and "\n" not in line, line
     tmp_path = None
     try:
         with open(info_path, encoding="utf-8") as f:
             content = f.read()
-        if line in content:
-            return
+        if line in content.splitlines():
+            return True
+        if content and not content.endswith("\n"):
+            content += "\n"
         fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(info_path), prefix=gs.JOB_INFO + ".")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(content)
-            f.write(line)
+            f.write(line + "\n")
         # mkstemp creates 0600, while job info files are group readable and writable
         os.chmod(tmp_path, os.stat(info_path).st_mode & 0o777)
         os.rename(tmp_path, info_path)
         tmp_path = None
+        return True
     except OSError as exc:
-        logging.debug("Could not record %s in %s: %s" % (gs.BASE_DIR, info_path, exc))
+        logging.debug("Could not record %r in %s: %s" % (line, info_path, exc))
+        return False
     finally:
         if tmp_path:
             try:

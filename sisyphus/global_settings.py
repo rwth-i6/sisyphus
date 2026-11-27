@@ -380,6 +380,12 @@ JOB_ADD_STACKTRACE_MAX_COUNT = 5
 # Written when a job directory is set up, for that job and for the creators of its inputs.
 JOB_INFO_USED_BY_BASE_DIR = False
 
+# Record in each job's info file who set up the job directory, as an "OWNER: ..." line.
+# True: "user=<name> uid=<uid> host=<host>". A callable job -> str: that string instead (e.g. to add a tag naming
+# the experiment or session that created the job). More owners can be added with sisyphus.job.job_info_add_owner.
+# OWNER and USED_BY_BASE_DIR lines describe the job directory, not the job, and are kept when the info file is rewritten.
+JOB_INFO_OWNER = False
+
 # Caching
 #: If enabled the results of finished jobs are cached in an extra file to reduce the file system access
 CACHE_FINISHED_RESULTS = False
