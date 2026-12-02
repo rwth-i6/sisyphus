@@ -4,6 +4,7 @@ import pickle
 import shutil
 import sys
 import tempfile
+import traceback
 import unittest
 from unittest import mock
 
@@ -83,6 +84,48 @@ class JobTest(unittest.TestCase):
             job = Test(text=Path("input_text.gz"))
             job._sis_setup_directory()
             shutil.rmtree(gs.WORK_DIR)
+
+    @mock.patch.object(gs, "JOB_ADD_STACKTRACE_MAX_COUNT", None)
+    def test_stacktrace(self):
+        from recipe.task.test import Test
+
+        def frames(stack):
+            # Code without a source file (python -c) has no line here.
+            return [(f.filename, f.lineno, f.name, f.line) for f in stack if not f.filename.startswith("<")]
+
+        with mock.patch.object(gs, "JOB_ADD_STACKTRACE_WITH_DEPTH", 3):
+            job, expected = Test(text="stacktrace_input.gz"), traceback.extract_stack(limit=2)
+        stack = job._sis_stacktrace[-1]
+        # The two innermost frames outside of Sisyphus, then the job constructor.
+        self.assertEqual(frames(stack)[:-1], frames(expected))
+        self.assertIn('Test(text="stacktrace_input.gz")', stack[1].line)
+        self.assertEqual([f.name for f in stack], [expected[0].name, "test_stacktrace", "__call__"])
+        self.assertEqual(frames(pickle.loads(pickle.dumps(stack))), frames(stack))
+        with mock.patch.object(gs, "JOB_ADD_STACKTRACE_WITH_DEPTH", float("inf")):
+            job, expected = Test(text="stacktrace_input.gz"), traceback.extract_stack()
+        self.assertEqual(frames(job._sis_stacktrace[-1])[:-1], frames(expected))
+        self.assertEqual(Test(text="no_stacktrace_input.gz")._sis_stacktrace, [])
+
+    @mock.patch.object(gs, "JOB_ADD_STACKTRACE_MAX_COUNT", None)
+    def test_stacktrace_after_reload(self):
+        from sisyphus import toolkit
+
+        source = 'def make():\n    from recipe.task.test import Test\n\n    return Test(text="reload_input.gz")\n'
+        with tempfile.TemporaryDirectory() as tmp_dir, mock.patch.object(sys, "path", [tmp_dir] + sys.path):
+            with open(os.path.join(tmp_dir, "stacktrace_reload_recipe.py"), "w") as f:
+                f.write(source)
+            import stacktrace_reload_recipe
+
+            self.addCleanup(sys.modules.pop, "stacktrace_reload_recipe", None)
+            with mock.patch.object(gs, "JOB_ADD_STACKTRACE_WITH_DEPTH", 2):
+                job = stacktrace_reload_recipe.make()
+                self.assertEqual(job._sis_stacktrace[-1][0].line, 'return Test(text="reload_input.gz")')
+                with open(stacktrace_reload_recipe.__file__, "w") as f:
+                    f.write("# a new first line\n" + source)
+                toolkit.reload_module(stacktrace_reload_recipe)
+                job = stacktrace_reload_recipe.make()
+                self.assertEqual(job._sis_stacktrace[-1][0].line, 'return Test(text="reload_input.gz")')
+                self.assertEqual(job._sis_stacktrace[-1][0].lineno, 5)
 
 
 class ResumableTestJob(Job):

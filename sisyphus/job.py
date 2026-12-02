@@ -11,6 +11,7 @@ import copy
 import functools
 import gzip
 import inspect
+import linecache
 import logging
 import multiprocessing
 import os
@@ -142,19 +143,13 @@ class JobSingleton(type):
         if gs.JOB_ADD_STACKTRACE_WITH_DEPTH > 0:
             max_count = gs.JOB_ADD_STACKTRACE_MAX_COUNT
             if max_count is None or len(job._sis_stacktrace) < max_count:
-                stacktrace = traceback.extract_stack(
-                    limit=gs.JOB_ADD_STACKTRACE_WITH_DEPTH
-                    if isinstance(gs.JOB_ADD_STACKTRACE_WITH_DEPTH, int)
-                    else None
+                job._sis_stacktrace.append(
+                    _extract_stack(
+                        limit=gs.JOB_ADD_STACKTRACE_WITH_DEPTH
+                        if isinstance(gs.JOB_ADD_STACKTRACE_WITH_DEPTH, int)
+                        else None
+                    )
                 )
-                # rebuild without the frame code objects:
-                # Python >= 3.13 FrameSummary keeps frame.f_code (for lazy source lookup),
-                # which cannot pickle, and the job (incl. this stack) gets pickled.
-                # Reading .line here resolves the source line, so nothing is lost for format_list.
-                stacktrace = traceback.StackSummary.from_list(
-                    [(f.filename, f.lineno, f.name, f.line) for f in stacktrace]
-                )
-                job._sis_stacktrace.append(stacktrace)
             elif job._sis_stacktrace and isinstance(job._sis_stacktrace[-1], _SuppressedStacktraces):
                 job._sis_stacktrace[-1].count += 1
             else:
@@ -1292,6 +1287,26 @@ class _SuppressedStacktraces:
 
     def __init__(self):
         self.count = 1
+
+
+def _extract_stack(limit: Optional[int]) -> traceback.StackSummary:
+    """
+    Like :func:`traceback.extract_stack` for the caller, with the source lines resolved
+    and without checking the source files for changes.
+
+    :param limit: number of innermost frames, None for all
+    """
+    entries = []
+    frame = sys._getframe(1)
+    while frame is not None and (limit is None or len(entries) < limit):
+        filename = frame.f_code.co_filename
+        linecache.lazycache(filename, frame.f_globals)
+        line = linecache.getline(filename, frame.f_lineno).strip()
+        entries.append((filename, frame.f_lineno, frame.f_code.co_name, line))
+        frame = frame.f_back
+    entries.reverse()
+    # No frame code objects in here: the job, including this stack, gets pickled.
+    return traceback.StackSummary.from_list(entries)
 
 
 def _job_info_read_used_by_base_dirs(info_path: str) -> List[str]:
