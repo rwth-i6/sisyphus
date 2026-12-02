@@ -104,12 +104,6 @@ class JobSingleton(type):
         sis_name = os.path.join(sis_name.replace(".", os.path.sep), cls.__name__)
         sis_id = "%s.%s" % (sis_name, sis_hash)
 
-        # Update tags
-        if tags is None:
-            tags = set()
-            for p in tools.extract_paths(parsed_args):
-                tags.update(p.tags)
-
         # check cache
         if sis_id in created_jobs:
             job = created_jobs[sis_id]
@@ -117,6 +111,12 @@ class JobSingleton(type):
             # create new object
             job = super(Job, cls).__new__(cls)
             assert isinstance(job, Job)
+
+            # Update tags
+            if tags is None:
+                tags = set()
+                for p in tools.extract_paths(parsed_args):
+                    tags.update(p.tags)
             job._sis_tags = tags
 
             # store _sis_id
