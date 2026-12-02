@@ -42,13 +42,30 @@ _JOB_INFO_USED_BY_BASE_DIR_PREFIX = "USED_BY_BASE_DIR: "
 
 def get_args(f, args, kwargs):
     """Returns function arguments"""
-    self = None
-    parsed_args = inspect.getcallargs(f, self, *args, **kwargs)
-    self = inspect.getfullargspec(f).args[0]
+    signature, self = _get_signature(f)
+    bound = signature.bind(None, *args, **kwargs)
+    bound.apply_defaults()
+    parsed_args = dict(bound.arguments)
     if self != "self":
         logging.warning("Deleted obj attribute not named self attribute name %s object" % self)
     del parsed_args[self]
     return parsed_args
+
+
+@functools.lru_cache(maxsize=None)
+def _get_signature(f):
+    """
+    :param f: must not be changed in place afterwards, the result is cached
+    :return: signature of f and the name of its first positional parameter.
+        ``__wrapped__`` is not followed.
+    """
+    signature = inspect.signature(f, follow_wrapped=False)
+    positional = [
+        p.name for p in signature.parameters.values() if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+    ]
+    if not positional:
+        raise TypeError("%r has no positional parameter for the object itself" % (f,))
+    return signature, positional[0]
 
 
 # cache to hold all jobs that where created so far to ensure to only create them once
