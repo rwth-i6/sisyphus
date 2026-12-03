@@ -133,6 +133,16 @@ class JobTest(unittest.TestCase):
         self.assertEqual(job._sis_id(), "task/test/Test.f744898e46ca9452ff1889edc988d045")
         Test.sis_hash_exclude = {}
 
+    def test_tags(self):
+        from recipe.task.test import Test
+
+        job = Test(text=Path("tagged_input.gz", tags={"a"}))
+        self.assertEqual(job.tags, {"a"})
+        # An existing job keeps the tags it was created with.
+        self.assertIs(Test(text=Path("tagged_input.gz", tags={"b"})), job)
+        self.assertEqual(job.tags, {"a"})
+        self.assertEqual(Test(text="other_input.gz", sis_tags={"c"}).tags, {"c"})
+
     def test_run(self):
         with execute_in_dir(gs.TEST_DIR):
             from recipe.task.test import Test
