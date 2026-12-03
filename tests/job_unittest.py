@@ -1,4 +1,5 @@
 import hashlib
+import inspect
 import os
 import pickle
 import shutil
@@ -8,6 +9,7 @@ import unittest
 from unittest import mock
 
 from sisyphus import Job, Task
+import sisyphus.job as job_module
 import sisyphus.task as task_module
 from sisyphus.job_path import Path
 from sisyphus.tools import execute_in_dir
@@ -46,6 +48,61 @@ class JobTest(unittest.TestCase):
         self.assertEqual(
             str(job.out), os.path.abspath("work/task/test/Test.a14422432288985538db5a4be40a44aa/output/out_text.gz")
         )
+
+    def test_get_args(self):
+        from sisyphus.job import get_args
+
+        def wrapper(self, *args, **kwargs):
+            pass
+
+        wrapper.__wrapped__ = lambda self, a: None
+
+        class NoInit:
+            pass
+
+        for f, args, kwargs in [
+            (lambda self, a, b=2: None, (1,), {}),
+            (lambda self, a, b=2: None, (), {"b": 3, "a": 1}),
+            (lambda self, a, *rest, c, d=4, **more: None, (1, 2, 3), {"c": 5, "e": 6}),
+            (lambda self, *, c=None: None, (), {}),
+            (wrapper, (1,), {"b": 2}),
+            (NoInit.__init__, (), {}),
+        ]:
+            expected = inspect.getcallargs(f, None, *args, **kwargs)
+            del expected["self"]
+            for _ in range(2):  # the second call uses the cached signature
+                self.assertEqual(get_args(f, args, kwargs), expected)
+        for args, kwargs in [((), {}), ((1,), {"b": 2}), ((1, 2), {})]:
+            with self.assertRaises(TypeError):
+                get_args(lambda self, a: None, args, kwargs)
+        with self.assertRaises(TypeError):
+            get_args(lambda: None, (), {})
+        with mock.patch.object(job_module.logging, "warning") as warning:
+            self.assertEqual(get_args(lambda this, a: None, (1,), {}), {"a": 1})
+        warning.assert_called_once()
+
+    def test_get_args_not_like_getcallargs(self):
+        from sisyphus.job import get_args
+
+        with self.assertRaises(TypeError):  # was an IndexError
+            get_args(lambda *args: None, (), {})
+        if sys.version_info >= (3, 8):
+            scope = {}
+            exec("def positional_only(self, a, /, **more): pass", scope)
+            # inspect.getcallargs refused this call.
+            self.assertEqual(get_args(scope["positional_only"], (1,), {"a": 2}), {"a": 1, "more": {"a": 2}})
+
+    def test_sis_hash_call_styles(self):
+        class SignatureTestJob(Job):
+            def __init__(self, a, b=2, *rest, c, d=4, **more):
+                pass
+
+        job = SignatureTestJob(1, c=3)
+        self.assertEqual(job._sis_id().rsplit(".", 1)[1], "5753f6f1a750c9c6b83ca259d8e1b61c")
+        self.assertIs(SignatureTestJob(c=3, a=1), job)
+        self.assertIs(SignatureTestJob(1, 2, d=4, c=3), job)
+        job = SignatureTestJob(1, 2, 5, 6, d=7, c=3, e=8)
+        self.assertEqual(job._sis_id().rsplit(".", 1)[1], "df975b3913da3d20cf2cdf463630af2e")
 
     def test_sis_hash(self):
         from recipe.task.test import Test
