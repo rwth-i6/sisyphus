@@ -819,7 +819,8 @@ def _reload_prefix(prefix):
     import sys
     import importlib
 
-    for name, module in sys.modules.items():
+    # A copy: a reload inserts the module into sys.modules again.
+    for name, module in list(sys.modules.items()):
         if name.startswith(prefix):
             importlib.reload(module)
 
