@@ -16,9 +16,6 @@ jobs:
   test-hashes:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/setup-python@v4
-      with:
-        python-version: 3.8
     - name: Start Bitbucket Pipeline
       run: |
         curl ${{ env.post_header }} ${{ env.auth_token}} ${{ env.api_url }} -d '${{ env.post_content }}'${GITHUB_HEAD_REF:-master}'"}]}' |\
