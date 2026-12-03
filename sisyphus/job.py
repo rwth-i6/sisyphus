@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 import traceback
+import weakref
 from typing import Optional, Any, List, Iterator, Type, TypeVar, Set, Dict
 
 from sisyphus import block, tools
@@ -1289,24 +1290,49 @@ class _SuppressedStacktraces:
         self.count = 1
 
 
+# id(code) -> weak reference to the code, for the code objects whose source file _extract_stack has checked.
+# By id, because code objects compare by value: a reloaded function with the same code would count as seen.
+_stack_checked_code: Dict[int, weakref.ref] = {}
+
+
 def _extract_stack(limit: Optional[int]) -> traceback.StackSummary:
     """
-    Like :func:`traceback.extract_stack` for the caller, with the source lines resolved
-    and without checking the source files for changes.
+    Like :func:`traceback.extract_stack` for the caller,
+    but a source file is checked for changes (one ``stat``) only when a code object is seen the first time,
+    not for every cached source file on every call.
+    Any reload creates new code objects, so the lines of reloaded sources are picked up.
+    Without a reload, an edited source file is read again only when another code object of that file is seen
+    the first time; the lines can then be off against the running code, as with :func:`traceback.extract_stack`.
 
     :param limit: number of innermost frames, None for all
     """
     entries = []
     frame = sys._getframe(1)
     while frame is not None and (limit is None or len(entries) < limit):
-        filename = frame.f_code.co_filename
+        code = frame.f_code
+        filename = code.co_filename
+        code_id = id(code)
+        checked = _stack_checked_code.get(code_id)
+        # The identity check makes this independent of when the weak reference callback runs.
+        new_code = checked is None or checked() is not code
+        if new_code:
+            linecache.checkcache(filename)
         linecache.lazycache(filename, frame.f_globals)
         line = linecache.getline(filename, frame.f_lineno).strip()
-        entries.append((filename, frame.f_lineno, frame.f_code.co_name, line))
+        if new_code and line:
+            # Without a line, check again next time: the file might have been incomplete just now.
+            _stack_checked_code[code_id] = weakref.ref(code, functools.partial(_stack_forget_code, code_id))
+        entries.append((filename, frame.f_lineno, code.co_name, line))
         frame = frame.f_back
     entries.reverse()
     # No frame code objects in here: the job, including this stack, gets pickled.
     return traceback.StackSummary.from_list(entries)
+
+
+def _stack_forget_code(code_id: int, ref: weakref.ref):
+    """Weak reference callback: the code object is gone, and its id may be reused"""
+    if _stack_checked_code.get(code_id) is ref:
+        del _stack_checked_code[code_id]
 
 
 def _job_info_read_used_by_base_dirs(info_path: str) -> List[str]:

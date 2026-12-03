@@ -40,7 +40,6 @@ Useful examples::
 
 import glob
 import gzip
-import linecache
 import logging
 import os
 import pickle
@@ -865,8 +864,6 @@ def reload_module(module):
         module.sis_graph = tmp
     else:
         importlib.reload(module)
-    # The stack traces of the jobs do not check their source files for changes.
-    linecache.checkcache()
 
 
 def setup_script_mode():

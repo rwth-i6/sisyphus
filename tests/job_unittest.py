@@ -1,4 +1,5 @@
 import hashlib
+import importlib
 import os
 import pickle
 import shutil
@@ -110,22 +111,56 @@ class JobTest(unittest.TestCase):
     def test_stacktrace_after_reload(self):
         from sisyphus import toolkit
 
-        source = 'def make():\n    from recipe.task.test import Test\n\n    return Test(text="reload_input.gz")\n'
+        source = (
+            "def make():\n"
+            "    from recipe.task.test import Test\n"
+            "\n"
+            '    return Test(text="reload_input.gz")\n'
+            "\n"
+            "\n"
+            "JOB = make()\n"
+        )
+
+        def frames(job):
+            # The module level and make(), without the job constructor.
+            return [(f.lineno, f.line) for f in job._sis_stacktrace[-1][:2]]
+
+        def expected(num_new_lines):
+            return [(7 + num_new_lines, "JOB = make()"), (4 + num_new_lines, 'return Test(text="reload_input.gz")')]
+
         with tempfile.TemporaryDirectory() as tmp_dir, mock.patch.object(sys, "path", [tmp_dir] + sys.path):
             with open(os.path.join(tmp_dir, "stacktrace_reload_recipe.py"), "w") as f:
                 f.write(source)
-            import stacktrace_reload_recipe
+            with mock.patch.object(gs, "JOB_ADD_STACKTRACE_WITH_DEPTH", 3):
+                import stacktrace_reload_recipe
 
-            self.addCleanup(sys.modules.pop, "stacktrace_reload_recipe", None)
-            with mock.patch.object(gs, "JOB_ADD_STACKTRACE_WITH_DEPTH", 2):
-                job = stacktrace_reload_recipe.make()
-                self.assertEqual(job._sis_stacktrace[-1][0].line, 'return Test(text="reload_input.gz")')
+                self.addCleanup(sys.modules.pop, "stacktrace_reload_recipe", None)
+                self.assertEqual(frames(stacktrace_reload_recipe.JOB), expected(0))
+                # Any reload gives the new lines, also for a job created while the module is reloaded.
+                for num_new_lines, reload in enumerate([toolkit.reload_module, importlib.reload], 1):
+                    with open(stacktrace_reload_recipe.__file__, "w") as f:
+                        f.write("# a new line\n" * num_new_lines + source)
+                    reload(stacktrace_reload_recipe)
+                    self.assertEqual(frames(stacktrace_reload_recipe.JOB), expected(num_new_lines))
+                    self.assertEqual(frames(stacktrace_reload_recipe.make())[1:], expected(num_new_lines)[1:])
+                # Without a reload and without new code of that file, the lines stay those of the running code.
                 with open(stacktrace_reload_recipe.__file__, "w") as f:
-                    f.write("# a new first line\n" + source)
-                toolkit.reload_module(stacktrace_reload_recipe)
-                job = stacktrace_reload_recipe.make()
-                self.assertEqual(job._sis_stacktrace[-1][0].line, 'return Test(text="reload_input.gz")')
-                self.assertEqual(job._sis_stacktrace[-1][0].lineno, 5)
+                    f.write("# a new line\n" * 3 + source)
+                self.assertEqual(frames(stacktrace_reload_recipe.make())[1:], expected(2)[1:])
+                # A function patched in place, like IPython autoreload does.
+                new_globals = {}
+                exec(compile("# a new line\n" * 3 + source, stacktrace_reload_recipe.__file__, "exec"), new_globals)
+                stacktrace_reload_recipe.make.__code__ = new_globals["make"].__code__
+                self.assertEqual(frames(stacktrace_reload_recipe.make())[1:], expected(3)[1:])
+                # A file that was incomplete at the first look is read again.
+                with open(stacktrace_reload_recipe.__file__, "w") as f:
+                    pass
+                new_globals = {}
+                exec(compile(source, stacktrace_reload_recipe.__file__, "exec"), new_globals)
+                self.assertEqual(frames(new_globals["JOB"]), [(7, ""), (4, "")])
+                with open(stacktrace_reload_recipe.__file__, "w") as f:
+                    f.write(source)
+                self.assertEqual(frames(new_globals["make"]())[1:], expected(0)[1:])
 
 
 class ResumableTestJob(Job):
