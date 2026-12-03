@@ -1318,11 +1318,13 @@ def _extract_stack(limit: Optional[int]) -> traceback.StackSummary:
         if new_code:
             linecache.checkcache(filename)
         linecache.lazycache(filename, frame.f_globals)
-        line = linecache.getline(filename, frame.f_lineno).strip()
+        lineno = frame.f_lineno
+        # Code without line information has no line number (Python >= 3.10).
+        line = linecache.getline(filename, lineno).strip() if lineno is not None else None
         if new_code and line:
             # Without a line, check again next time: the file might have been incomplete just now.
             _stack_checked_code[code_id] = weakref.ref(code, functools.partial(_stack_forget_code, code_id))
-        entries.append((filename, frame.f_lineno, code.co_name, line))
+        entries.append((filename, lineno, code.co_name, line))
         frame = frame.f_back
     entries.reverse()
     # No frame code objects in here: the job, including this stack, gets pickled.

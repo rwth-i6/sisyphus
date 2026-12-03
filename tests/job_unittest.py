@@ -107,6 +107,19 @@ class JobTest(unittest.TestCase):
         self.assertEqual(frames(job._sis_stacktrace[-1])[:-1], frames(expected))
         self.assertEqual(Test(text="no_stacktrace_input.gz")._sis_stacktrace, [])
 
+    @unittest.skipIf(sys.version_info < (3, 10), "every frame has a line number")
+    @mock.patch.object(gs, "JOB_ADD_STACKTRACE_MAX_COUNT", None)
+    def test_stacktrace_without_line_number(self):
+        from recipe.task.test import Test
+
+        def make():
+            return Test(text="stacktrace_input.gz")
+
+        make.__code__ = make.__code__.replace(co_linetable=b"")
+        with mock.patch.object(gs, "JOB_ADD_STACKTRACE_WITH_DEPTH", 2):
+            frame = make()._sis_stacktrace[-1][0]
+        self.assertEqual((frame.name, frame.lineno, frame.line), ("make", None, None))
+
     @mock.patch.object(gs, "JOB_ADD_STACKTRACE_MAX_COUNT", None)
     def test_stacktrace_after_reload(self):
         from sisyphus import toolkit
