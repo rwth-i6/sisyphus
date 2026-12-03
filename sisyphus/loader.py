@@ -1,3 +1,4 @@
+import gc
 import os
 import time
 from collections import defaultdict
@@ -115,6 +116,9 @@ class ConfigManager:
 
     def load_configs(self, filenames=None):
         """
+        Loads the given configs. On CPython all objects alive afterwards are frozen (``gc.freeze``):
+        reference cycles among them are never freed, and ``gc.get_objects`` no longer lists them;
+        ``gc.unfreeze`` undoes it.
 
         :param filenames: list of strings containing the path to a config file, load default config if nothing is given
         :return: a dict containing all output paths registered in this config
@@ -129,16 +133,26 @@ class ConfigManager:
         if isinstance(filenames, str):
             filenames = [filenames]
 
-        for filename in filenames:
-            self.load_config_file(filename)
+        # The graph stays alive, so the cyclic GC is off while loading and the result is frozen (no later scans).
+        gc_was_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            for filename in filenames:
+                self.load_config_file(filename)
 
-        # TODO: Make this more deteministic
-        # continue_reader doesn't guarantee that all config readers had a chance to run, so we run in multiple times
-        # to increase the chance that all readers continued as far as possible
-        self.continue_readers()
-        for i in filenames:
+            # TODO: Make this more deteministic
+            # continue_reader doesn't guarantee that all config readers had a chance to run, so we run in multiple
+            # times to increase the chance that all readers continued as far as possible
             self.continue_readers()
-            self.continue_readers()
+            for i in filenames:
+                self.continue_readers()
+                self.continue_readers()
+            gc.collect()  # the cyclic garbage of the load, before it would be frozen as well
+        finally:
+            if hasattr(gc, "freeze"):  # CPython only
+                gc.freeze()
+            if gc_was_enabled:
+                gc.enable()
 
     def run_async_step(self):
         # If stop() is called before run_forever() is called,
