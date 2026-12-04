@@ -2,7 +2,8 @@ import gc
 import unittest
 from unittest import mock
 
-from sisyphus.loader import ConfigManager
+from sisyphus import helper
+from sisyphus.loader import ConfigManager, gc_paused_then_frozen
 
 
 class Finalized:
@@ -18,9 +19,7 @@ class Finalized:
 
 
 @unittest.skipUnless(hasattr(gc, "freeze"), "CPython only")
-class LoadConfigsGarbageCollectorTest(unittest.TestCase):
-    """load_configs builds the graph with the cyclic garbage collector off and freezes the graph afterwards."""
-
+class GcPausedThenFrozenTest(unittest.TestCase):
     def setUp(self):
         self.addCleanup(gc.enable if gc.isenabled() else gc.disable)
         self.addCleanup(gc.unfreeze)
@@ -28,41 +27,51 @@ class LoadConfigsGarbageCollectorTest(unittest.TestCase):
         gc.enable()
         gc.collect()
         Finalized.count = 0
-        self.config_manager = ConfigManager()
-        self.enabled_while_loading = []
-
-    def load(self, error=None):
-        def load_config_file(filename):
-            self.enabled_while_loading.append(gc.isenabled())
-            Finalized()
-            if error:
-                raise error
-
-        with mock.patch.object(self.config_manager, "load_config_file", side_effect=load_config_file):
-            self.config_manager.load_configs(["config/a.py", "config/b.py"])
 
     def test_paused_then_frozen(self):
-        self.load()
-        self.assertEqual(self.enabled_while_loading, [False, False])
+        with gc_paused_then_frozen():
+            self.assertFalse(gc.isenabled())
+            self.assertEqual(gc.get_freeze_count(), 0)
         self.assertTrue(gc.isenabled())
         self.assertGreater(gc.get_freeze_count(), 0)
 
     def test_garbage_collected_before_freeze(self):
-        self.load()
+        with gc_paused_then_frozen():
+            Finalized()
+            Finalized()
         self.assertEqual(Finalized.count, 2)
 
     def test_frozen_on_interrupt(self):
         with self.assertRaises(KeyboardInterrupt):
-            self.load(error=KeyboardInterrupt())
-        self.assertEqual(self.enabled_while_loading, [False])
+            with gc_paused_then_frozen():
+                Finalized()
+                raise KeyboardInterrupt()
         self.assertEqual(Finalized.count, 0)  # no collection of the partial graph, the process is about to exit
         self.assertTrue(gc.isenabled())
         self.assertGreater(gc.get_freeze_count(), 0)
 
     def test_stays_off_when_off(self):
         gc.disable()
-        self.load()
+        with gc_paused_then_frozen():
+            pass
         self.assertFalse(gc.isenabled())
+
+    def test_load_configs_alone_does_not_freeze(self):
+        """The freeze is process-wide, so only the entry points do it, not load_configs as a library call."""
+        config_manager = ConfigManager()
+        with mock.patch.object(config_manager, "load_config_file"):
+            config_manager.load_configs(["config/a.py"])
+        self.assertEqual(gc.get_freeze_count(), 0)
+
+    def test_console_loads_paused_then_frozen(self):
+        enabled_while_loading = []
+        args = mock.Mock(load=None, not_load_config=False, script=True, commands=[], config_files=["config/a.py"])
+        with mock.patch.object(
+            helper.config_manager, "load_configs", side_effect=lambda _: enabled_while_loading.append(gc.isenabled())
+        ):
+            helper.console(args)
+        self.assertEqual(enabled_while_loading, [False])
+        self.assertGreater(gc.get_freeze_count(), 0)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ from multiprocessing.pool import ThreadPool
 
 from sisyphus import toolkit, tools
 from sisyphus.engine import DeferSubmission
-from sisyphus.loader import config_manager
+from sisyphus.loader import config_manager, gc_paused_then_frozen
 from sisyphus.block import Block
 from sisyphus.tools import finished_results_cache
 import sisyphus.global_settings as gs
@@ -93,7 +93,8 @@ def manager(args):
     asyncio.set_event_loop(loop)
 
     start = time.time()
-    config_manager.load_configs(args.config_files)
+    with gc_paused_then_frozen():
+        config_manager.load_configs(args.config_files)
     load_time = time.time() - start
     if load_time < 5:
         logging.debug("Config loaded (time needed: %.2f)" % load_time)
