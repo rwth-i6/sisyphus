@@ -254,7 +254,11 @@ def gc_paused_then_frozen():
     So the cyclic GC is off inside the block, and on CPython all objects alive afterwards are frozen (``gc.freeze``):
     reference cycles among them are never freed, and ``gc.get_objects`` no longer lists them; ``gc.unfreeze`` undoes it.
     This is process-wide, so it is for the entry points, not for library code.
+    Does nothing when ``GC_FREEZE_AFTER_CONFIG_LOAD`` is off in the settings.
     """
+    if not gs.GC_FREEZE_AFTER_CONFIG_LOAD:
+        yield
+        return
     gc_was_enabled = gc.isenabled()
     gc.disable()
     try:

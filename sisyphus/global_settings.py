@@ -197,6 +197,11 @@ GRAPH_WORKER = 16
 #: How many threads are used to setup the job directory and submit jobs
 MANAGER_SUBMIT_WORKER = 10
 
+#: Manager and console: switch Python's cyclic garbage collector off while loading the configs and freeze the graph
+#: afterwards (gc.freeze), so that no later collection walks the whole graph, including the ones at interpreter exit.
+#: Set to False if reference cycles among the objects of the graph must be freed later.
+GC_FREEZE_AFTER_CONFIG_LOAD = True
+
 #: How many locks can be used by all jobs (one lock per job). If there are more jobs than locks, locks are reused
 #: This could lead to a slowdown, but the number of locks per process is limited
 JOB_MAX_NUMBER_OF_LOCKS = 100

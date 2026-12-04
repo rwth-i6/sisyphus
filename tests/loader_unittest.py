@@ -2,6 +2,7 @@ import gc
 import unittest
 from unittest import mock
 
+import sisyphus.global_settings as gs
 from sisyphus import helper
 from sisyphus.loader import ConfigManager, gc_paused_then_frozen
 
@@ -55,6 +56,21 @@ class GcPausedThenFrozenTest(unittest.TestCase):
         with gc_paused_then_frozen():
             pass
         self.assertFalse(gc.isenabled())
+
+    def test_nothing_when_switched_off(self):
+        with mock.patch.object(gs, "GC_FREEZE_AFTER_CONFIG_LOAD", False):
+            with gc_paused_then_frozen():
+                self.assertTrue(gc.isenabled())
+        self.assertTrue(gc.isenabled())
+        self.assertEqual(gc.get_freeze_count(), 0)
+
+    def test_interrupt_when_switched_off(self):
+        with mock.patch.object(gs, "GC_FREEZE_AFTER_CONFIG_LOAD", False):
+            with self.assertRaises(KeyboardInterrupt):
+                with gc_paused_then_frozen():
+                    raise KeyboardInterrupt()
+        self.assertTrue(gc.isenabled())
+        self.assertEqual(gc.get_freeze_count(), 0)
 
     def test_load_configs_alone_does_not_freeze(self):
         """The freeze is process-wide, so only the entry points do it, not load_configs as a library call."""
