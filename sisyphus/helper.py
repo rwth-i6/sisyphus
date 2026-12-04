@@ -1,6 +1,6 @@
 import logging
 
-from sisyphus.loader import config_manager
+from sisyphus.loader import config_manager, gc_paused_then_frozen
 import sisyphus.toolkit
 import sisyphus.manager
 
@@ -22,7 +22,8 @@ def console(args):
         for i, job in enumerate(jobs):
             print("jobs[%i]: %s" % (i, job))
     elif not args.not_load_config:
-        config_manager.load_configs(args.config_files)
+        with gc_paused_then_frozen():
+            config_manager.load_configs(args.config_files)
 
     if args.script:
         cmd = ";".join(args.commands)
