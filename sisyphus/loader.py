@@ -13,28 +13,6 @@ from importlib.machinery import PathFinder
 import sisyphus.global_settings as gs
 
 
-@contextlib.contextmanager
-def gc_paused_then_frozen():
-    """
-    For a block that builds a large object graph which stays alive until the process ends, like loading the configs.
-    Every full collection of the cyclic GC would walk the whole graph, also the collections at interpreter exit.
-    So the cyclic GC is off inside the block, and on CPython all objects alive afterwards are frozen (``gc.freeze``):
-    reference cycles among them are never freed, and ``gc.get_objects`` no longer lists them; ``gc.unfreeze`` undoes it.
-    This is process-wide, so it is for the entry points, not for library code.
-    """
-    gc_was_enabled = gc.isenabled()
-    gc.disable()
-    try:
-        yield
-        gc.collect()  # the cyclic garbage of the block, before it would be frozen as well
-    finally:
-        # Also after an error or Ctrl+C, without the collection: the process normally exits then.
-        if hasattr(gc, "freeze"):  # CPython only
-            gc.freeze()
-        if gc_was_enabled:
-            gc.enable()
-
-
 class ConfigManager:
     def __init__(self):
         self._config_readers = []
@@ -266,6 +244,28 @@ class ConfigManager:
     def remove_reader_thread(self, thread_name):
         reader_name = thread_name.split(":")[0]
         del self._reader_threads[reader_name][thread_name]
+
+
+@contextlib.contextmanager
+def gc_paused_then_frozen():
+    """
+    For a block that builds a large object graph which stays alive until the process ends, like loading the configs.
+    Every full collection of the cyclic GC would walk the whole graph, also the collections at interpreter exit.
+    So the cyclic GC is off inside the block, and on CPython all objects alive afterwards are frozen (``gc.freeze``):
+    reference cycles among them are never freed, and ``gc.get_objects`` no longer lists them; ``gc.unfreeze`` undoes it.
+    This is process-wide, so it is for the entry points, not for library code.
+    """
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+        gc.collect()  # the cyclic garbage of the block, before it would be frozen as well
+    finally:
+        # Also after an error or Ctrl+C, without the collection: the process normally exits then.
+        if hasattr(gc, "freeze"):  # CPython only
+            gc.freeze()
+        if gc_was_enabled:
+            gc.enable()
 
 
 class RecipeFinder:
