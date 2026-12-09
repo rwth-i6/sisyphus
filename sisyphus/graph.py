@@ -16,7 +16,7 @@ import threading
 from typing import DefaultDict, Optional, List
 from multiprocessing.pool import ThreadPool
 from datetime import datetime
-import tempfile
+import secrets
 
 
 class Node(object):
@@ -202,9 +202,16 @@ class OutputReport(OutputTarget):
             if not os.path.isdir(outfile_dir):
                 os.makedirs(outfile_dir)
 
-            # Write report to temp file first
-            fd, tmp_name = tempfile.mkstemp(dir=outfile_dir)
-            with os.fdopen(fd, "w") as f:
+            # Write report to temp file first.  Mode "x" to avoid multiple managers writing the same report.
+            while True:
+                name = os.path.join(outfile_dir, ".%s.%s.tmp" % (os.path.basename(outfile_name), secrets.token_hex(4)))
+                try:
+                    f = open(name, "x")
+                except FileExistsError:
+                    continue
+                tmp_name = name
+                break
+            with f:
                 if self._report_template:
                     f.write(self._report_template.format(**self._report_values))
                 elif callable(self._report_values):
