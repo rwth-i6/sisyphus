@@ -242,6 +242,20 @@ class JobTest(unittest.TestCase):
                     f.write(source)
                 self.assertEqual(frames(new_globals["make"]())[1:], expected(0)[1:])
 
+    def test_input_links(self):
+        from recipe.task.test import Test
+
+        for links in (True, False):
+            with tempfile.TemporaryDirectory() as tmp_dir, execute_in_dir(tmp_dir), mock.patch.object(
+                gs, "BASE_DIR", tmp_dir
+            ), mock.patch.object(gs, "JOB_INPUT_LINKS", links):
+                parent = Test(text=f"input_links_parent_{links}")
+                job = Test(text=parent.out)
+                job._sis_setup_directory()
+                self.assertEqual(os.path.isdir(job._sis_path(gs.JOB_INPUT)), links)
+                if links:
+                    self.assertEqual(len(os.listdir(job._sis_path(gs.JOB_INPUT))), 1)
+
 
 class ResumableTestJob(Job):
     def __init__(self, resumable):
