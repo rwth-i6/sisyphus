@@ -378,6 +378,9 @@ JOB_ADD_STACKTRACE_WITH_DEPTH = 0
 # None for no limit.
 JOB_ADD_STACKTRACE_MAX_COUNT = 5
 
+#: If the job internal input directory with symlinks to the input jobs should be created
+JOB_INPUT_LINKS = True
+
 # Record in each job's info file which Sisyphus setups depend on it,
 # as one "USED_BY_BASE_DIR: <base dir>" line per setup, the base dir being gs.BASE_DIR.
 # Job directories are commonly shared between setups via symlinks,

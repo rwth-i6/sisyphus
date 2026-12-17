@@ -292,7 +292,10 @@ class Job(metaclass=JobSingleton):
             os.unlink(basepath)
             logging.warning("Removed broken link %s" % basepath)
 
-        for dirname in [gs.JOB_WORK_DIR, gs.JOB_OUTPUT, gs.JOB_INPUT, gs.JOB_LOG_ENGINE]:
+        dirnames = [gs.JOB_WORK_DIR, gs.JOB_OUTPUT, gs.JOB_LOG_ENGINE]
+        if gs.JOB_INPUT_LINKS:
+            dirnames.append(gs.JOB_INPUT)
+        for dirname in dirnames:
             path = self._sis_path(dirname)
             try:
                 os.makedirs(path)
@@ -308,18 +311,21 @@ class Job(metaclass=JobSingleton):
         for input_path in self._sis_inputs:
             creator = input_path.creator
             if creator:
-                job_id = creator._sis_id()
-                if len(job_id) > 255:
-                    # Many filesystems have a restriction of 255 bytes per filename (basename).
-                    # We would hit that limit by the flattening below...
-                    # To avoid that (but also risking further collisions...):
-                    job_id = job_id.split("/")[-1]
-                # replace / with _ to make the directory structure flat
-                # I it would be possible to hit some cases where this could
-                # cause a collision sorry if you are really that unlucky...
-                link_name = os.path.join(self._sis_path(gs.JOB_INPUT), str(job_id).replace("/", "_"))
-                if not os.path.exists(link_name) and not os.path.islink(link_name):
-                    os.symlink(src=os.path.abspath(str(creator._sis_path())), dst=link_name, target_is_directory=True)
+                if gs.JOB_INPUT_LINKS:
+                    job_id = creator._sis_id()
+                    if len(job_id) > 255:
+                        # Many filesystems have a restriction of 255 bytes per filename (basename).
+                        # We would hit that limit by the flattening below...
+                        # To avoid that (but also risking further collisions...):
+                        job_id = job_id.split("/")[-1]
+                    # replace / with _ to make the directory structure flat
+                    # I it would be possible to hit some cases where this could
+                    # cause a collision sorry if you are really that unlucky...
+                    link_name = os.path.join(self._sis_path(gs.JOB_INPUT), str(job_id).replace("/", "_"))
+                    if not os.path.exists(link_name) and not os.path.islink(link_name):
+                        os.symlink(
+                            src=os.path.abspath(str(creator._sis_path())), dst=link_name, target_is_directory=True
+                        )
                 if gs.JOB_INFO_USED_BY_BASE_DIR:
                     _job_info_add_used_by_base_dir(creator)
 
