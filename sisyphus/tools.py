@@ -559,15 +559,20 @@ class FinishedResultsCache:
         self.cache[key] = value
         self.changed = True
 
+    def remove(self, key: Any) -> None:
+        if key in self.cache:
+            del self.cache[key]
+            self.changed = True
+
     def reset(self):
         self.cache = {}
         self.changed = True
 
-    def caching(self, get_key=lambda x: x, cache_if=lambda x, *args, **kwargs: x is True):
+    def caching(self, get_key=lambda x: x, cache_if=lambda x, *args, **kwargs: x is True, skip_cache=None):
         def caching_decorator(func):
             @functools.wraps(func)
             def cached_call(*args, **kwargs):
-                if not gs.CACHE_FINISHED_RESULTS:
+                if not gs.CACHE_FINISHED_RESULTS or (skip_cache is not None and skip_cache(*args, **kwargs)):
                     return func(*args, **kwargs)
 
                 key = get_key(*args, **kwargs)
