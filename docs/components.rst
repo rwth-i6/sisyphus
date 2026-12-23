@@ -29,6 +29,30 @@ A simple job looks like this::
           # object, e.g. self.name
           self.sh("zcat -f {text} | tr ' ' '\n' | awk 'NF' | sort | uniq -c | sort -g | gzip > {out}")
 
+If a finished job's outputs live in external storage that can be evicted later,
+override ``outputs_valid(self) -> bool``::
+
+  class StageExternalData(Job):
+
+      def __init__(self, key):
+          self.key = key
+          self.out = self.output_path("data")
+
+      def run(self):
+          target = stage_to_shared_cache(self.key)
+          os.symlink(target, self.out.get_path())
+
+      def outputs_valid(self) -> bool:
+          return os.path.exists(self.out.get_path())
+
+Sisyphus calls ``outputs_valid`` in the manager when an unfinished job or output target needs the job,
+so keep it a fast metadata check without relying on worker-only state.
+``True`` results are cached in the manager for ``WAIT_PERIOD_BETWEEN_CHECKS`` seconds,
+and ``False`` on an already finished job reruns the job
+(while a task that just finished with invalid outputs is marked as ``error``).
+Use ``path_available`` instead for outputs produced before the job finishes,
+or when missing intermediate files must not rerun a finished job.
+
 
 
 Task

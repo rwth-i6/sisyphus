@@ -136,7 +136,10 @@ class AbstractPath(DelayedBase):
             creator = f"{creator._sis_id()}/{gs.JOB_OUTPUT}"
         return b"(Path, " + sis_hash_helper((creator, path)) + b")"
 
-    @finished_results_cache.caching(get_key=lambda self, debug_info=None: ("available", self.rel_path()))
+    @finished_results_cache.caching(
+        get_key=lambda self, debug_info=None: ("available", self.rel_path()),
+        skip_cache=lambda self, debug_info=None: self._creator_has_outputs_valid(),
+    )
     def available(self, debug_info=None):
         """Returns True if the computations creating the path are completed
         :return:
@@ -144,12 +147,16 @@ class AbstractPath(DelayedBase):
 
         # Use custom set function, check hasattr for backwards compatibility
         if hasattr(self, "_available") and self._available:
+            if self.creator is not None and not self._creator_outputs_valid(debug_info):
+                return False
             return self._available(self)
 
         path = self.get_path()
         if self.creator is None:
             return os.path.isfile(path) or os.path.isdir(path)
         else:
+            if not self._creator_outputs_valid(debug_info):
+                return False
             job_path_available = self.creator.path_available(self)
             if self.creator._sis_finished() and not job_path_available:
                 if debug_info:
@@ -159,6 +166,32 @@ class AbstractPath(DelayedBase):
                 else:
                     logging.warning("Job marked as finished but requested output is not available: %s" % self)
             return job_path_available
+
+    def _creator_has_outputs_valid(self) -> bool:
+        from sisyphus.job import Job
+
+        if isinstance(self.creator, Job):
+            return self.creator._sis_has_outputs_valid()
+        # Legacy test doubles such as MockJob do not subclass Job.
+        return False
+
+    def _creator_outputs_valid(self, debug_info: object) -> bool:
+        from sisyphus.job import Job, _outputs_valid_local
+
+        if not self._creator_has_outputs_valid():
+            return True
+        if debug_info is None:
+            updating = _outputs_valid_local.__dict__.get("updating_jobs")
+            if updating:
+                debug_info = updating[-1]
+        if isinstance(debug_info, Job):
+            if debug_info._sis_is_marked_finished():
+                return True
+        elif debug_info is not None and not isinstance(debug_info, str):
+            raise TypeError(f"debug_info must be a Job, str, or None, got {type(debug_info).__name__!r}")
+        if not self.creator._sis_finished():
+            return True
+        return self.creator._sis_ensure_outputs_valid()
 
     def is_set(self):
         return self.available()
@@ -434,8 +467,10 @@ class Variable(AbstractPath):
     @check_is_worker
     @finished_results_cache.caching(
         get_key=lambda self: ("value", self.rel_path()),
-        cache_if=lambda res, self: self.available()
-        and (os.path.getsize(self.get_path()) < gs.CACHE_FINISHED_RESULTS_MAX_SIZE),
+        cache_if=lambda res, self: (
+            self.available() and (os.path.getsize(self.get_path()) < gs.CACHE_FINISHED_RESULTS_MAX_SIZE)
+        ),
+        skip_cache=lambda self: self._creator_has_outputs_valid(),
     )
     def get(self):
         if not self.is_set():

@@ -35,15 +35,28 @@ class OutputTarget:
         :param str name:
         :param inputs:
         """
-        self._required = extract_paths(inputs)
-        self.required_full_list = sorted(list(self._required))
+        self._set_required(inputs)
         self.name = name
 
+    def _set_required(self, inputs) -> None:
+        self._required = extract_paths(inputs)
+        self.required_full_list = sorted(list(self._required))
+        self._evictable_required = [out for out in self.required_full_list if out._creator_has_outputs_valid()]
+
+    def _still_needed(self) -> bool:
+        return True
+
     def update_requirements(self, write_output=True, force=False):
-        self._required = {out for out in self._required if not out.available()}
+        if not self._still_needed():
+            self._required = set()
+            return
+        candidates = self._required | set(self._evictable_required) if self._evictable_required else self._required
+        self._required = {out for out in candidates if not out.available()}
 
     @property
     def required(self):
+        if self._evictable_required and self._still_needed():
+            return self._required | set(self._evictable_required)
         return self._required
 
     def is_done(self):
@@ -81,7 +94,11 @@ class OutputPath(OutputTarget):
 
     def run_when_done(self, write_output=None):
         """Checks if output is computed, if yes create output link"""
-        assert self._sis_path.available()
+        avail = self._sis_path.available()
+        if not avail and self._evictable_required:
+            self._required.add(self._sis_path)
+            return
+        assert avail
         if write_output:
             creator = self._sis_path.creator
             if creator is None or len(creator._sis_alias_prefixes) == 0:
@@ -156,13 +173,22 @@ class OutputCall(OutputTarget):
         self._already_called = False
         super().__init__(name, required)
 
+    def _still_needed(self) -> bool:
+        return not self._already_called
+
     def run_when_done(self, write_output=None):
         """Runs given function if output is available"""
+        if self._already_called:
+            return
+        if self._evictable_required:
+            missing = {out for out in self.required_full_list if not out.available()}
+            if missing:
+                self._required.update(missing)
+                return
         assert all(out.available() for out in self._required)
-        if not self._already_called:
-            f, args, kwargs = self._function_call
-            f(*args, **kwargs)
-            self._already_called = True
+        f, args, kwargs = self._function_call
+        f(*args, **kwargs)
+        self._already_called = True
 
 
 class OutputReport(OutputTarget):
@@ -178,8 +204,7 @@ class OutputReport(OutputTarget):
     def update_values(self, report_values):
         if report_values is not None:
             self._report_values = report_values
-        self._required = extract_paths(self._report_values)
-        self.required_full_list = sorted(list(self._required))
+        self._set_required(self._report_values)
 
     def update_requirements(self, write_output=True, force=False):
         """Update current report if enough time as passed since last update"""
@@ -283,6 +308,10 @@ class SISGraph(object):
         return self._active_targets.keys()
 
     def remove_from_active_targets(self, target):
+        self._active_targets.pop(target, None)
+
+    def remove_target(self, target) -> None:
+        self._targets.discard(target)
         self._active_targets.pop(target, None)
 
     @property
@@ -468,6 +497,13 @@ class SISGraph(object):
 
         states = collections.defaultdict(set)
         lock = threading.Lock()
+        needed_target_creators = {
+            path.creator
+            for target in self._targets
+            if target._still_needed()
+            for path in target.required_full_list
+            if path.creator
+        }
 
         def get_unfinished_jobs(job):
             """
@@ -478,16 +514,24 @@ class SISGraph(object):
             """
             # job not visited in this run, need to calculate dependencies
             if skip_finished and job._sis_finished():
-                # stop on finished
-                return False
+                if not job._sis_has_outputs_valid() or job._sis_ensure_outputs_valid():
+                    # stop on finished
+                    return False
+            elif (
+                not skip_finished
+                and job in needed_target_creators
+                and job._sis_has_outputs_valid()
+                and job._sis_finished()
+            ):
+                job._sis_ensure_outputs_valid()
 
             new_state = None
-            if job._sis_runnable():
+            if job._sis_setup() and not job._sis_is_set_to_hold() and job._sis_finished():
+                new_state = gs.STATE_FINISHED
+            elif job._sis_runnable():
                 if job._sis_setup():
                     if job._sis_is_set_to_hold():
                         new_state = gs.STATE_HOLD
-                    elif job._sis_finished():
-                        new_state = gs.STATE_FINISHED
                     else:
                         # check state of tasks
                         for task in job._sis_tasks():
@@ -496,8 +540,9 @@ class SISGraph(object):
                                 break
                         # Job finished since previous check
                         if new_state is None:
-                            # Stop here
-                            if skip_finished:
+                            if not job._sis_all_tasks_finished():
+                                new_state = job._sis_tasks()[-1].state(engine)
+                            elif skip_finished:
                                 return False
                             else:
                                 new_state = gs.STATE_FINISHED
@@ -520,7 +565,28 @@ class SISGraph(object):
                 states[new_state].add(job)
             return True
 
+        if nodes is None and skip_finished:
+            nodes = [
+                path.creator
+                for target in self._targets
+                if target._still_needed()
+                for path in target.required_full_list
+                if path.creator
+            ]
         self.for_all_nodes(get_unfinished_jobs, nodes=nodes)
+        if not skip_finished and gs.STATE_FINISHED in states:
+            while True:
+                reset_jobs = [
+                    j
+                    for j in states[gs.STATE_FINISHED]
+                    if j._sis_has_outputs_valid() and not j._sis_is_marked_finished()
+                ]
+                if not reset_jobs:
+                    break
+                states[gs.STATE_FINISHED].difference_update(reset_jobs)
+                if not states[gs.STATE_FINISHED]:
+                    del states[gs.STATE_FINISHED]
+                self.for_all_nodes(get_unfinished_jobs, nodes=reset_jobs)
         return states
 
     def for_all_nodes(

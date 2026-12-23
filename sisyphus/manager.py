@@ -488,7 +488,8 @@ class Manager(threading.Thread):
                 target.update_requirements(write_output=write_output, force=force_update)
                 if target.is_done():
                     target.run_when_done(write_output=write_output)
-                    self.sis_graph.remove_from_active_targets(target)
+                    if not target._evictable_required or not target._still_needed():
+                        self.sis_graph.remove_from_active_targets(target)
 
     def continue_manager_loop(self):
         # Stop loop flag is set

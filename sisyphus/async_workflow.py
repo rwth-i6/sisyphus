@@ -3,8 +3,11 @@ from sisyphus.loader import config_manager
 from sisyphus.tools import extract_paths
 from typing import Any
 import asyncio
+import itertools
 import sisyphus.block
 import sisyphus.global_settings as gs
+
+_async_run_counter = itertools.count()
 
 
 class async_context:
@@ -33,13 +36,19 @@ async def async_run(obj: Any):
     :return:
     """
     config_manager.mark_reader_as_waiting(config_manager.current_config)
-    graph.graph.add_target(graph.OutputTarget(name="async_run", inputs=obj))
-    all_paths = {p for p in extract_paths(obj) if not p.available()}
+    target = graph.OutputTarget(name=f"async_run_{next(_async_run_counter)}", inputs=obj)
+    graph.graph.add_target(target)
+    extracted = extract_paths(obj)
+    evictable = {p for p in extracted if p._creator_has_outputs_valid()}
+    all_paths = {p for p in extracted if not p.available()}
 
     with async_context():
-        while all_paths:
-            await asyncio.sleep(gs.WAIT_PERIOD_BETWEEN_CHECKS)
-            all_paths = {p for p in all_paths if not p.available()}
+        try:
+            while all_paths:
+                await asyncio.sleep(gs.WAIT_PERIOD_BETWEEN_CHECKS)
+                all_paths = {p for p in (all_paths | evictable) if not p.available()}
+        finally:
+            graph.graph.remove_target(target)
     config_manager.unmark_reader_as_waiting(config_manager.current_config)
 
 

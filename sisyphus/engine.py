@@ -130,6 +130,8 @@ class EngineBase:
         for task in job._sis_tasks():
             if not task.finished():
                 return self.task_state(task)
+        if not job._sis_all_tasks_finished():
+            return job._sis_tasks()[-1].state(self)
         return gs.STATE_FINISHED
 
     def get_job_used_resources(self, current_process):

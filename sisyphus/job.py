@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import weakref
@@ -37,6 +38,7 @@ __author__ = "Jan-Thorsten Peter, Eugen Beck"
 __email__ = "peter@cs.rwth-aachen.de"
 
 sis_global_lock = multiprocessing.Lock()
+_outputs_valid_local = threading.local()
 SET_DEFAULT_WARNING_COUNT = 0  # Used to avoid spam in log
 
 _JOB_INFO_USED_BY_BASE_DIR_PREFIX = "USED_BY_BASE_DIR: "
@@ -211,7 +213,7 @@ class Job(metaclass=JobSingleton):
     def get_lock(cls):
         Job._lock_index = (Job._lock_index + 1) % gs.JOB_MAX_NUMBER_OF_LOCKS
         if len(Job._lock_storage) < gs.JOB_MAX_NUMBER_OF_LOCKS:
-            Job._lock_storage.append(multiprocessing.Lock())
+            Job._lock_storage.append(multiprocessing.RLock())
         return Job._lock_storage[Job._lock_index]
 
     def __new__(cls: Type[T], *args, **kwargs) -> T:
@@ -254,6 +256,7 @@ class Job(metaclass=JobSingleton):
         self._sis_job_lock = Job.get_lock()
         self._sis_is_finished = False
         self._sis_finished_recent_check_time = float("-inf")
+        self._sis_outputs_valid_check_time = float("-inf")
         self._sis_setup_since_restart = False
 
         self._sis_environment = tools.EnvironmentModifier(cleanup_env=gs.CLEANUP_ENVIRONMENT)
@@ -370,6 +373,7 @@ class Job(metaclass=JobSingleton):
             "current_block",
             "_sis_cleanable_cache",
             "_sis_cleaned_or_not_cleanable",
+            "_sis_outputs_valid_check_time",
             "_sis_worker_wrapper",
         ]:
             if key in d:
@@ -392,6 +396,7 @@ class Job(metaclass=JobSingleton):
         self._sis_blocks = set()
         self._sis_cleanable_cache = False
         self._sis_cleaned_or_not_cleanable = False
+        self._sis_outputs_valid_check_time = float("-inf")
         for i in self._sis_inputs:
             i.add_user(self)
 
@@ -422,7 +427,12 @@ class Job(metaclass=JobSingleton):
             previous_blocks = block.active_blocks
             block.active_blocks = self._sis_blocks
             previous = self._sis_inputs.copy()
-            self.update()
+            updating = _outputs_valid_local.__dict__.setdefault("updating_jobs", [])
+            updating.append(self)
+            try:
+                self.update()
+            finally:
+                updating.pop()
             block.active_blocks = previous_blocks
             return previous != self._sis_inputs
 
@@ -516,8 +526,20 @@ class Job(metaclass=JobSingleton):
 
     def _sis_finished(self):
         """Return True if job or task is finished"""
-        if self._sis_is_finished:
+        if self._sis_is_finished or self._sis_is_checking_outputs_valid_on_thread():
             return True
+
+        if self._sis_has_outputs_valid():
+            with self._sis_job_lock:
+                if self._sis_is_finished:
+                    return True
+                if (time.monotonic() - self._sis_finished_recent_check_time) < gs.WAIT_PERIOD_BETWEEN_CHECKS:
+                    return False
+                self._sis_finished_recent_check_time = time.monotonic()
+                if job_finished(self._sis_path()):
+                    self._sis_is_finished = True
+                    return True
+            return self._sis_finish_from_tasks()
 
         # This might run again and again recursively:
         # _sis_finished -> _sis_runnable -> _sis_all_path_available -> path_available -> _sis_finished
@@ -531,28 +553,97 @@ class Job(metaclass=JobSingleton):
             # Job is already marked as finished, skip check next time
             self._sis_is_finished = True
             return True
-        else:
-            if self._sis_setup() and self._sis_runnable():
-                # check all task if they are finished
-                for task in self._sis_tasks():
-                    # job is only finished if all sub tasks are finished
-                    if not task.finished():
-                        return False
-                # Mark job as finished
-                self._sis_is_finished = True
-                try:
-                    with self._sis_job_lock, open(self._sis_path(gs.JOB_FINISHED_MARKER), "w"):
-                        pass
-                except PermissionError:
-                    # It's probably not your directory, skip setting the
-                    # finished marker
-                    pass
-                self._sis_link_to_team_share_dir()
-                gs.on_job_finished(self)
+        return self._sis_finish_from_tasks()
+
+    def _sis_is_checking_outputs_valid_on_thread(self) -> bool:
+        active = _outputs_valid_local.__dict__.get("active")
+        return active is not None and self._sis_id() in active
+
+    def _sis_finish_from_tasks(self) -> bool:
+        if not (self._sis_setup() and self._sis_runnable()):
+            # Job is not even setup => can not be finished yet
+            return False
+        tasks = self._sis_tasks()
+        with self._sis_job_lock:
+            if self._sis_is_finished:
                 return True
-            else:
-                # Job is not even setup => can not be finished yet
+            for task in tasks:
+                # job is only finished if all sub tasks are finished
+                if not task.finished():
+                    return False
+            if self._sis_has_outputs_valid():
+                if not self._sis_call_outputs_valid():
+                    logging.error(f"Job tasks finished, but outputs_valid() is False: {self}")
+                    tasks[-1].error(update=True)
+                    tasks[-1].finished(update=False)
+                    tasks[-1].reset_cache()
+                    return False
+                self._sis_outputs_valid_check_time = time.monotonic()
+            # Mark job as finished
+            self._sis_is_finished = True
+            try:
+                with open(self._sis_path(gs.JOB_FINISHED_MARKER), "w"):
+                    pass
+            except PermissionError:
+                # It's probably not your directory, skip setting the finished marker
+                pass
+        self._sis_link_to_team_share_dir()
+        gs.on_job_finished(self)
+        return True
+
+    def _sis_has_outputs_valid(self) -> bool:
+        return type(self).outputs_valid is not Job.outputs_valid
+
+    def _sis_call_outputs_valid(self) -> bool:
+        active = _outputs_valid_local.__dict__.setdefault("active", set())
+        sis_id = self._sis_id()
+        if sis_id in active:
+            return True
+        active.add(sis_id)
+        try:
+            valid = self.outputs_valid()
+        finally:
+            active.discard(sis_id)
+        if not isinstance(valid, bool):
+            raise TypeError(f"{self}.outputs_valid() must return bool, got {type(valid).__name__!r}")
+        return valid
+
+    def _sis_all_tasks_finished(self) -> bool:
+        return not self._sis_has_outputs_valid() or self._sis_finish_from_tasks()
+
+    def _sis_ensure_outputs_valid(self) -> bool:
+        from sisyphus.toolkit import running_in_worker
+
+        if self._sis_is_checking_outputs_valid_on_thread():
+            return True
+        if running_in_worker():
+            return self._sis_call_outputs_valid()
+        with self._sis_job_lock:
+            if not self._sis_is_marked_finished():
                 return False
+            now = time.monotonic()
+            if (now - self._sis_outputs_valid_check_time) < gs.WAIT_PERIOD_BETWEEN_CHECKS:
+                return True
+            if self._sis_call_outputs_valid():
+                self._sis_outputs_valid_check_time = time.monotonic()
+                return True
+            logging.warning(f"Outputs no longer valid, resetting finished job: {self}")
+            if os.path.lexists(self._sis_path()):
+                self._sis_move()
+            finished_results_cache.remove(("job", self._sis_path()))
+            self._sis_is_finished = False
+            self._sis_finished_recent_check_time = float("-inf")
+            self._sis_setup_since_restart = False
+            self._sis_cleanable_cache = False
+            self._sis_cleaned_or_not_cleanable = False
+            if "_sis_task_cache" in self.__dict__:
+                for t in self._sis_task_cache:
+                    t.reset_cache()
+            self._sis_outputs_valid_check_time = float("-inf")
+            return False
+
+    def _sis_is_marked_finished(self) -> bool:
+        return self._sis_is_finished or job_finished(self._sis_path())
 
     def _sis_cleanable(self):
         if self._sis_cleaned_or_not_cleanable:
@@ -570,10 +661,16 @@ class Job(metaclass=JobSingleton):
 
     def _sis_cleanup(self):
         """Clean up job directory"""
-        assert self._sis_finished()
+        if not self._sis_finished():
+            assert self._sis_has_outputs_valid()
+            return
         if not os.path.isfile(self._sis_path(gs.JOB_FINISHED_ARCHIVE)):
             logging.info("clean up: %s" % self._sis_path())
             with self._sis_job_lock:
+                if not os.path.isfile(self._sis_path(gs.JOB_FINISHED_MARKER)) or os.path.isfile(
+                    self._sis_path(gs.JOB_FINISHED_ARCHIVE)
+                ):
+                    return
                 try:
                     if not gs.JOB_CLEANUP_KEEP_WORK:
                         shutil.rmtree(os.path.abspath(self._sis_path(gs.JOB_WORK_DIR)))
@@ -727,6 +824,8 @@ class Job(metaclass=JobSingleton):
                 state = task.state(engine)
                 if not state == gs.STATE_FINISHED:
                     return state
+            if not self._sis_all_tasks_finished():
+                return self._sis_tasks()[-1].state(engine)
             # All states are finished:
             return gs.STATE_FINISHED
         elif self._sis_runnable():
@@ -854,7 +953,7 @@ class Job(metaclass=JobSingleton):
         """Move job directory aside"""
         path = self._sis_path()
         i = 1
-        while os.path.isdir("%s.cleared.%04i" % (path, i)):
+        while os.path.lexists("%s.cleared.%04i" % (path, i)):
             i += 1
         trash_path = "%s.cleared.%04i" % (path, i)
         logging.info("Move: %s to %s" % (path, trash_path))
@@ -918,7 +1017,7 @@ class Job(metaclass=JobSingleton):
         if self._sis_id() not in visited:
             # job not visited in this run, need to calculate dependencies
 
-            if self._sis_finished():
+            if self._sis_finished() and (not self._sis_has_outputs_valid() or self._sis_ensure_outputs_valid()):
                 jobs = {self}
             else:
                 # check input paths
@@ -1271,6 +1370,17 @@ class Job(metaclass=JobSingleton):
         :return: fraction between 0 and 1 or None if not available
         """
         return None
+
+    def outputs_valid(self) -> bool:
+        """Return whether a finished job's outputs are still valid.
+
+        Return ``False`` when external files referenced by a finished job were evicted,
+        so Sisyphus reruns the job on demand when an unfinished job or output target needs it.
+        Runs as a fast metadata check in the manager, caching ``True`` for ``WAIT_PERIOD_BETWEEN_CHECKS`` seconds.
+        Use :meth:`path_available` instead for outputs produced before the job finishes,
+        or when missing intermediate files must not rerun a finished job.
+        """
+        return True
 
     @classmethod
     def hash(cls, parsed_args: Dict[str, Any]) -> str:
