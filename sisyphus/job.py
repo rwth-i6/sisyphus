@@ -124,7 +124,7 @@ class JobSingleton(type):
         sis_id = "%s.%s" % (sis_name, sis_hash)
 
         # check cache
-        if sis_id in created_jobs:
+        if sis_id in created_jobs and vars(created_jobs[sis_id]):
             job = created_jobs[sis_id]
         else:
             # create new object
