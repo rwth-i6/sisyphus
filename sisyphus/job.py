@@ -620,7 +620,8 @@ class Job(metaclass=JobSingleton):
         :param parsed_args:
         :return: hash
         """
-        h = cls.hash(parsed_args)
+        # Recipe-specific hash methods may remove arguments in place.
+        h = cls.hash(parsed_args.copy())
         assert isinstance(h, str), "hash return value must be str"
         allowed_characters = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-_/"
         assert all(i in allowed_characters for i in h), (
