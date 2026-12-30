@@ -6,7 +6,8 @@ import tempfile
 from unittest import mock
 
 import sisyphus.global_settings as gs
-from sisyphus.toolkit import mktemp, reload_recipes
+from sisyphus.job_path import Path
+from sisyphus.toolkit import mktemp, register_output, reload_recipes
 
 
 class MkTemp(unittest.TestCase):
@@ -50,6 +51,19 @@ class ReloadRecipes(unittest.TestCase):
             self.assertEqual(reload_test_recipe.one.value, "reloaded one")
             self.assertEqual(reload_test_recipe.two.value, "reloaded two")
 
+
+class RegisterOutput(unittest.TestCase):
+    def test_rejects_non_string_names(self):
+        with mock.patch("sisyphus.toolkit.sis_graph") as graph:
+            for name in (123, {"audio_files": []}, Path("name")):
+                with self.subTest(name=name), self.assertRaisesRegex(TypeError, "name must be a string"):
+                    register_output(name, Path("result"))
+            graph.add_target.assert_not_called()
+
+    def test_registers_string_name(self):
+        with mock.patch("sisyphus.toolkit.sis_graph") as graph:
+            register_output("results/model", Path("result"))
+            self.assertEqual(graph.add_target.call_args[0][0].name, "results/model")
 
 if __name__ == "__main__":
     unittest.main()
