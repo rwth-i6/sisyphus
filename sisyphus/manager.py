@@ -742,6 +742,8 @@ def create_aliases(jobs: Collection[Job]):
         if os.path.islink(alias) and os.path.realpath(alias) != os.path.realpath(target):
             os.unlink(alias)
         if not os.path.islink(alias):
+            if os.path.lexists(alias):
+                raise FileExistsError(f"Alias {alias!r} already exists and is not a symlink.")
             d = os.path.dirname(alias)
             if not os.path.isdir(d):
                 os.makedirs(d)
