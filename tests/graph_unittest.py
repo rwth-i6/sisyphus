@@ -1,5 +1,7 @@
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 from sisyphus.job_path import Path
 from sisyphus.graph import SISGraph, OutputPath
@@ -48,6 +50,28 @@ class GraphTest(unittest.TestCase):
             graph.job_by_id("task/test/MergeInputs.699d06d9fcfb871889cc2d3cd6623a6c")._sis_id(),
             "task/test/MergeInputs.699d06d9fcfb871889cc2d3cd6623a6c",
         )
+
+    def test_update_nodes_visits_new_dependencies_once(self):
+        # Simulate a job that discovers an input during its runnable check.
+        child = mock.Mock(_sis_inputs=[])
+        child._sis_id.return_value = "child"
+        root = mock.Mock(_sis_inputs=[])
+        root._sis_id.return_value = "root"
+
+        def discover_input():
+            root._sis_inputs = [SimpleNamespace(creator=child)]
+
+        root._sis_runnable.side_effect = discover_input
+        graph = SISGraph()
+        graph.targets.add(mock.Mock(required_full_list=[SimpleNamespace(creator=root)]))
+        for workers in (1, 2):
+            with self.subTest(workers=workers), mock.patch.object(gs, "GRAPH_WORKER", workers):
+                root.reset_mock()
+                child.reset_mock()
+                root._sis_inputs = []
+                graph.update_nodes()
+                root._sis_runnable.assert_called_once_with()
+                child._sis_runnable.assert_called_once_with()
 
     def test_sort(self):
         graph = get_example_graph()
