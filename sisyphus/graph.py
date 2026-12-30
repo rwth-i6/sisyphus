@@ -340,11 +340,8 @@ class SISGraph(object):
         """Update all nodes to get the most current dependency graph"""
         start = time.time()
 
-        def update_nodes(job):
-            job._sis_runnable()
-            return True
-
-        self.for_all_nodes(update_nodes)
+        # for_all_nodes already updates each job before traversing its inputs.
+        self.for_all_nodes(lambda job: True)
         logging.debug("All graph nodes updated (time needed: %.2f)" % (time.time() - start))
 
     @cache_result(gs.FILESYSTEM_CACHE_TIME)
