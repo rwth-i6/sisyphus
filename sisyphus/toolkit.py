@@ -167,6 +167,8 @@ def register_output(name: str, value: AbstractPath, export_graph: bool = False):
     :param value:
     :param export_graph:
     """
+    if not isinstance(name, str):
+        raise TypeError(f"Output name must be a string, got {type(name)}.")
     if not isinstance(value, AbstractPath):
         import pathlib
 
