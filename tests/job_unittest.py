@@ -106,6 +106,26 @@ class JobTest(unittest.TestCase):
         job = SignatureTestJob(1, 2, 5, 6, d=7, c=3, e=8)
         self.assertEqual(job._sis_id().rsplit(".", 1)[1], "df975b3913da3d20cf2cdf463630af2e")
 
+    def test_hash_override_does_not_mutate_parsed_args(self):
+        class MutatingHashJob(Job):
+            def __init__(self, value, resource=1):
+                pass
+
+            @classmethod
+            def hash(cls, parsed_args):
+                del parsed_args["resource"]
+                return super().hash(parsed_args)
+
+        parsed_args = {"value": "some-input", "resource": 4}
+        expected_hash = MutatingHashJob.hash(parsed_args.copy())
+        self.assertEqual(MutatingHashJob._sis_hash_static(parsed_args), expected_hash)
+        self.assertEqual(parsed_args, {"value": "some-input", "resource": 4})
+
+        job = MutatingHashJob(value="some-input", resource=4)
+        self.assertEqual(job._sis_kwargs, parsed_args)
+        self.assertEqual(job._sis_id().rsplit(".", 1)[1], expected_hash)
+        self.assertEqual(MutatingHashJob._sis_hash_static(job._sis_kwargs), expected_hash)
+
     def test_sis_hash(self):
         from recipe.task.test import Test
 
