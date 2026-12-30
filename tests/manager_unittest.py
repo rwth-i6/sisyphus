@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -140,6 +142,31 @@ class ManagerDeferredSubmissionTest(unittest.TestCase):
         self.assertEqual(self._run_manager_loop_once(), [])
         self.assertEqual(self.engine.submitted, ["other"])
 
+
+class CreateAliasesTest(unittest.TestCase):
+    def test_existing_directory_is_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp_dir, mock.patch.object(gs, "ALIAS_DIR", tmp_dir):
+            alias = os.path.join(tmp_dir, "job")
+            os.mkdir(alias)
+            child = os.path.join(alias, "child")
+            os.symlink("other-job", child)
+            job = mock.Mock(_sis_alias_prefixes={""})
+            job.get_aliases.return_value = ["job"]
+            job.job_id.return_value = "new-job"
+            with self.assertRaisesRegex(FileExistsError, "Alias.*already exists.*not a symlink"):
+                manager_module.create_aliases([job])
+            self.assertTrue(os.path.isdir(alias))
+            self.assertEqual(os.readlink(child), "other-job")
+
+    def test_existing_symlink_is_updated(self):
+        with tempfile.TemporaryDirectory() as tmp_dir, mock.patch.object(gs, "ALIAS_DIR", tmp_dir):
+            alias = os.path.join(tmp_dir, "job")
+            os.symlink("old-job", alias)
+            job = mock.Mock(_sis_alias_prefixes={""})
+            job.get_aliases.return_value = ["job"]
+            job.job_id.return_value = "new-job"
+            manager_module.create_aliases([job])
+            self.assertEqual(os.readlink(alias), os.path.realpath(os.path.join(gs.WORK_DIR, "new-job")))
 
 if __name__ == "__main__":
     unittest.main()
