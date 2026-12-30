@@ -27,14 +27,16 @@ class GcPausedThenFrozenTest(unittest.TestCase):
         gc.unfreeze()
         gc.enable()
         gc.collect()
+        # Some CPython versions retain frozen objects even after unfreeze().
+        self.initial_freeze_count = gc.get_freeze_count()
         Finalized.count = 0
 
     def test_paused_then_frozen(self):
         with gc_paused_then_frozen():
             self.assertFalse(gc.isenabled())
-            self.assertEqual(gc.get_freeze_count(), 0)
+            self.assertEqual(gc.get_freeze_count(), self.initial_freeze_count)
         self.assertTrue(gc.isenabled())
-        self.assertGreater(gc.get_freeze_count(), 0)
+        self.assertGreater(gc.get_freeze_count(), self.initial_freeze_count)
 
     def test_garbage_collected_before_freeze(self):
         with gc_paused_then_frozen():
@@ -49,7 +51,7 @@ class GcPausedThenFrozenTest(unittest.TestCase):
                 raise KeyboardInterrupt()
         self.assertEqual(Finalized.count, 0)  # no collection of the partial graph, the process is about to exit
         self.assertTrue(gc.isenabled())
-        self.assertGreater(gc.get_freeze_count(), 0)
+        self.assertGreater(gc.get_freeze_count(), self.initial_freeze_count)
 
     def test_stays_off_when_off(self):
         gc.disable()
@@ -62,7 +64,7 @@ class GcPausedThenFrozenTest(unittest.TestCase):
             with gc_paused_then_frozen():
                 self.assertTrue(gc.isenabled())
         self.assertTrue(gc.isenabled())
-        self.assertEqual(gc.get_freeze_count(), 0)
+        self.assertEqual(gc.get_freeze_count(), self.initial_freeze_count)
 
     def test_interrupt_when_switched_off(self):
         with mock.patch.object(gs, "GC_FREEZE_AFTER_CONFIG_LOAD", False):
@@ -70,14 +72,14 @@ class GcPausedThenFrozenTest(unittest.TestCase):
                 with gc_paused_then_frozen():
                     raise KeyboardInterrupt()
         self.assertTrue(gc.isenabled())
-        self.assertEqual(gc.get_freeze_count(), 0)
+        self.assertEqual(gc.get_freeze_count(), self.initial_freeze_count)
 
     def test_load_configs_alone_does_not_freeze(self):
         """The freeze is process-wide, so only the entry points do it, not load_configs as a library call."""
         config_manager = ConfigManager()
         with mock.patch.object(config_manager, "load_config_file"):
             config_manager.load_configs(["config/a.py"])
-        self.assertEqual(gc.get_freeze_count(), 0)
+        self.assertEqual(gc.get_freeze_count(), self.initial_freeze_count)
 
     def test_console_loads_paused_then_frozen(self):
         enabled_while_loading = []
@@ -87,7 +89,7 @@ class GcPausedThenFrozenTest(unittest.TestCase):
         ):
             helper.console(args)
         self.assertEqual(enabled_while_loading, [False])
-        self.assertGreater(gc.get_freeze_count(), 0)
+        self.assertGreater(gc.get_freeze_count(), self.initial_freeze_count)
 
 
 if __name__ == "__main__":
